@@ -42,6 +42,8 @@ type Pacer struct {
 	pause  chan struct{}
 	paused chan struct{}
 	turn   chan struct{}
+	stop   chan struct{}
+	done   chan struct{}
 }
 
 // NewPacer creates and runs a new Pacer.
@@ -52,6 +54,8 @@ func NewPacer(delay time.Duration) *Pacer {
 		pause:  make(chan struct{}, 1),
 		paused: make(chan struct{}, 1),
 		turn:   make(chan struct{}, 1),
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
 	}
 
 	go p.run()
@@ -84,10 +88,13 @@ func (p *Pacer) Next() {
 	<-p.turn
 }
 
-// Stop stops the Pacer from running. Do not call until all paced tasks have
-// completed, or paced tasks will hang waiting for pacer to unblock them.
+// Stop stops the Pacer and waits for its goroutine to exit. Do not call until
+// all paced tasks have completed, or paced tasks will hang waiting for pacer
+// to unblock them.
 func (p *Pacer) Stop() {
 	close(p.gate)
+	close(p.stop)
+	<-p.done
 }
 
 // IsPaused returns true if execution is paused.
@@ -115,7 +122,22 @@ func (p *Pacer) Resume() {
 func (p *Pacer) run() {
 	// Read item from gate no faster than one per delay. Reading from the
 	// unbuffered channel serves as a "tick" and unblocks the writer.
+	defer close(p.done)
+	var timer *time.Timer
 	for range p.gate {
-		time.Sleep(p.delay)
+		if p.delay <= 0 {
+			continue
+		}
+		if timer == nil {
+			timer = time.NewTimer(p.delay)
+		} else {
+			timer.Reset(p.delay)
+		}
+		select {
+		case <-timer.C:
+		case <-p.stop:
+			timer.Stop()
+			return
+		}
 	}
 }
