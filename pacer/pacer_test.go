@@ -20,10 +20,10 @@ func TestPacedWorkers(t *testing.T) {
 		defer wp.Stop()
 
 		pacer := NewPacer(delay1)
-		defer stopPacer(pacer)
+		defer pacer.Stop()
 
 		slowPacer := NewPacer(delay2)
-		defer stopPacer(slowPacer)
+		defer slowPacer.Stop()
 
 		tasksDone := new(sync.WaitGroup)
 		tasksDone.Add(20)
@@ -74,7 +74,7 @@ func TestPauseBeforeFirstTask(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		p := NewPacer(time.Millisecond)
-		defer stopPacer(p)
+		defer p.Stop()
 		p.Pause()
 
 		done := make(chan struct{})
@@ -105,7 +105,7 @@ func TestPauseWithWaitingCallers(t *testing.T) {
 			callers = 10
 		)
 		p := NewPacer(delay)
-		defer stopPacer(p)
+		defer p.Stop()
 
 		var released atomic.Int32
 		var wg sync.WaitGroup
@@ -158,7 +158,7 @@ func TestResumeWhenNotPaused(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		p := NewPacer(time.Millisecond)
-		defer stopPacer(p)
+		defer p.Stop()
 
 		// Resume without Pause must not block.
 		p.Resume()
@@ -180,10 +180,48 @@ func TestResumeWhenNotPaused(t *testing.T) {
 	})
 }
 
-// stopPacer stops p and lets its run goroutine finish any pacing delay it is
-// sleeping through, so it can exit before the synctest bubble ends. Fake time
-// does not advance after the bubble's main goroutine returns.
-func stopPacer(p *Pacer) {
-	p.Stop()
-	time.Sleep(p.delay)
+func TestStopAfterLastAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := NewPacer(time.Hour)
+		p.Next()
+		synctest.Wait()
+		start := time.Now()
+		p.Stop()
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("Stop advanced fake time by %v", elapsed)
+		}
+	})
+}
+
+func TestNonpositiveDelay(t *testing.T) {
+	for _, delay := range []time.Duration{0, -time.Second} {
+		t.Run(delay.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := NewPacer(delay)
+				defer p.Stop()
+				start := time.Now()
+				p.Next()
+				p.Next()
+				if elapsed := time.Since(start); elapsed != 0 {
+					t.Fatalf("admissions advanced fake time by %v", elapsed)
+				}
+			})
+		})
+	}
+}
+
+func TestStopIdle(t *testing.T) {
+	for _, afterAdmission := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before admission", true: "after delay"}[afterAdmission], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := NewPacer(time.Hour)
+				if afterAdmission {
+					p.Next()
+					time.Sleep(time.Hour)
+				}
+				synctest.Wait()
+				p.Stop()
+			})
+		})
+	}
 }
